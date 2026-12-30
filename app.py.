@@ -1,0 +1,242 @@
+
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+
+st.set_page_config(
+    page_title="Olist BI Dashboard",
+    page_icon="📦",
+    layout="wide"
+)
+
+# DATA DEMO SEMENTARA
+# Ganti dengan mart_shipments.csv setelah data ETL tersedia.
+@st.cache_data
+def load_data():
+    return pd.DataFrame({
+        "order_purchase_timestamp": pd.date_range(
+            "2018-01-01", periods=12, freq="MS"
+        ),
+        "seller_state": ["SP", "RJ", "MG"] * 4,
+        "customer_state": ["SP", "RJ", "MG"] * 4,
+        "route_type": ["Intra-State", "Inter-State"] * 6,
+        "is_late": [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        "total_delivery_days": [8, 12, 15, 9, 11, 13, 17, 10, 9, 14, 12, 16],
+        "freight_value": [15, 20, 25, 18, 22, 19, 28, 17, 16, 24, 21, 26],
+        "distance_km": [100, 500, 700, 200, 400, 600, 800, 300, 150, 650, 450, 750],
+        "weight_category": ["Ringan", "Sedang", "Berat"] * 4,
+        "seller_handoff_days": [2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3],
+        "carrier_transit_days": [6, 9, 13, 6, 9, 10, 15, 7, 7, 11, 10, 13]
+    })
+
+df = load_data()
+
+st.title("📦 Olist Delivery Performance Dashboard")
+st.caption("Business Intelligence | Operasional Pengiriman Olist")
+st.warning("MODE DEMO: Data sementara. Jangan gunakan angka ini sebagai hasil analisis final.")
+
+# SIDEBAR FILTER
+st.sidebar.header("Filter Dashboard")
+
+date_min = df["order_purchase_timestamp"].min().date()
+date_max = df["order_purchase_timestamp"].max().date()
+
+date_range = st.sidebar.date_input(
+    "Tanggal Pembelian",
+    value=(date_min, date_max)
+)
+
+seller = st.sidebar.multiselect(
+    "Origin - Seller State",
+    sorted(df["seller_state"].unique()),
+    default=sorted(df["seller_state"].unique())
+)
+
+customer = st.sidebar.multiselect(
+    "Destination - Customer State",
+    sorted(df["customer_state"].unique()),
+    default=sorted(df["customer_state"].unique())
+)
+
+route = st.sidebar.multiselect(
+    "Route Type",
+    sorted(df["route_type"].unique()),
+    default=sorted(df["route_type"].unique())
+)
+
+filtered = df[
+    df["seller_state"].isin(seller)
+    & df["customer_state"].isin(customer)
+    & df["route_type"].isin(route)
+].copy()
+
+if len(date_range) == 2:
+    filtered = filtered[
+        filtered["order_purchase_timestamp"].dt.date.between(
+            date_range[0], date_range[1]
+        )
+    ]
+
+if filtered.empty:
+    st.warning("Tidak ada data untuk filter yang dipilih.")
+    st.stop()
+
+# KPI
+total = len(filtered)
+late_rate = filtered["is_late"].mean() * 100
+otd = 100 - late_rate
+avg_delivery = filtered["total_delivery_days"].mean()
+avg_freight = filtered["freight_value"].mean()
+avg_handoff = filtered["seller_handoff_days"].mean()
+
+c1, c2, c3, c4, c5 = st.columns(5)
+c1.metric("Total Shipments", f"{total:,}")
+c2.metric("OTD Rate", f"{otd:.2f}%")
+c3.metric("Late Rate", f"{late_rate:.2f}%")
+c4.metric("Avg Delivery", f"{avg_delivery:.2f} days")
+c5.metric("Avg Freight", f"R$ {avg_freight:.2f}")
+
+st.caption(f"Average Carrier Handoff: {avg_handoff:.2f} days")
+
+# TABS
+tab1, tab2, tab3 = st.tabs([
+    "Executive Overview",
+    "Regional & Route Performance",
+    "Cost & Predictive Insights"
+])
+
+with tab1:
+    st.subheader("Executive Overview")
+
+    monthly = filtered.copy()
+    monthly["Month"] = monthly["order_purchase_timestamp"].dt.strftime("%Y-%m")
+
+    monthly_data = monthly.groupby("Month").agg(
+        Shipments=("is_late", "size"),
+        OTD=("is_late", lambda x: (1 - x.mean()) * 100)
+    ).reset_index()
+
+    st.plotly_chart(
+        px.bar(monthly_data, x="Month", y="Shipments",
+               title="Monthly Shipment Volume"),
+        use_container_width=True
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.plotly_chart(
+            px.pie(
+                names=["On Time", "Late"],
+                values=[
+                    (filtered["is_late"] == 0).sum(),
+                    (filtered["is_late"] == 1).sum()
+                ],
+                hole=0.5,
+                title="OTD vs Late"
+            ),
+            use_container_width=True
+        )
+
+    with col2:
+        route_data = filtered["route_type"].value_counts().reset_index()
+        route_data.columns = ["Route Type", "Shipments"]
+        st.plotly_chart(
+            px.pie(route_data, names="Route Type",
+                   values="Shipments", hole=0.5,
+                   title="Route Type Proportion"),
+            use_container_width=True
+        )
+
+    top_states = filtered["customer_state"].value_counts().head(10).reset_index()
+    top_states.columns = ["Destination", "Shipments"]
+
+    st.plotly_chart(
+        px.bar(top_states, x="Shipments", y="Destination",
+               orientation="h", title="Top 10 Destination States"),
+        use_container_width=True
+    )
+
+with tab2:
+    st.subheader("Regional & Route Performance")
+
+    regional = filtered.groupby("customer_state")["is_late"].mean().mul(100).reset_index()
+    regional.columns = ["Destination State", "Late Rate"]
+
+    st.plotly_chart(
+        px.bar(regional, x="Destination State", y="Late Rate",
+               title="Late Rate per Destination State"),
+        use_container_width=True
+    )
+
+    handoff = filtered.groupby("customer_state")[
+        ["seller_handoff_days", "carrier_transit_days"]
+    ].mean().reset_index()
+
+    handoff = handoff.sort_values(
+        "seller_handoff_days", ascending=False
+    ).head(10)
+
+    handoff = handoff.melt(
+        id_vars="customer_state",
+        var_name="Stage",
+        value_name="Days"
+    )
+
+    st.plotly_chart(
+        px.bar(handoff, x="customer_state", y="Days",
+               color="Stage", barmode="stack",
+               title="Seller Handoff vs Carrier Transit"),
+        use_container_width=True
+    )
+
+    heat = filtered.pivot_table(
+        index="seller_state",
+        columns="customer_state",
+        values="is_late",
+        aggfunc="mean"
+    ) * 100
+
+    st.plotly_chart(
+        px.imshow(heat, text_auto=".1f",
+                  title="Origin-Destination Late Rate Heatmap",
+                  labels=dict(color="Late Rate (%)")),
+        use_container_width=True
+    )
+
+with tab3:
+    st.subheader("Cost, Package & Predictive Insights")
+
+    sample = filtered.sample(
+        n=min(3000, len(filtered)),
+        random_state=42
+    )
+
+    st.plotly_chart(
+        px.scatter(
+            sample, x="distance_km", y="freight_value",
+            title="Distance vs Freight Cost",
+            labels={
+                "distance_km": "Distance (km)",
+                "freight_value": "Freight Cost (BRL)"
+            }
+        ),
+        use_container_width=True
+    )
+
+    weight = filtered.groupby("weight_category")["freight_value"].mean().reset_index()
+
+    st.plotly_chart(
+        px.bar(weight, x="weight_category", y="freight_value",
+               title="Average Freight by Weight Category"),
+        use_container_width=True
+    )
+
+    st.markdown("### Prediction Summary")
+    try:
+        prediction = pd.read_csv("predictions_summary.csv")
+        st.dataframe(prediction, use_container_width=True)
+    except FileNotFoundError:
+        st.info("File predictions_summary.csv belum tersedia.")
+
+st.caption("Olist Business Intelligence Project - Dashboard Developer: Radit")
